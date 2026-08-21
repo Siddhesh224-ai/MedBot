@@ -20,7 +20,12 @@ INTERVIEW_MODEL = "gemini-3.1-flash-lite"
 INTERVIEW_THINKING = "LOW"
 INTERVIEW_MAX_TOKENS = 2000
 
-REPORT_MODEL = "gemini-3.5-flash"
+# One structured call made after the chief complaint is known. It is not used
+# on subsequent patient turns.
+QUESTION_PLANNER_MODEL = os.environ.get("QUESTION_PLANNER_MODEL", INTERVIEW_MODEL)
+QUESTION_PLANNER_MAX_TOKENS = 3000
+
+REPORT_MODEL = "gemini-2.5-flash"
 REPORT_THINKING = "HIGH"
 # Thinking tokens are drawn from this budget too, so leave real headroom —
 # a tight limit here shows up as a truncated or empty report, not an error.
@@ -28,10 +33,22 @@ REPORT_MAX_TOKENS = 8192
 
 # Language detection is a trivial classification job.
 DETECT_MODEL = "gemini-3.1-flash-lite"
+PERIODIC_EXTRACTION_MODEL = os.environ.get("PERIODIC_EXTRACTION_MODEL", REPORT_MODEL)
+PERIODIC_EXTRACTION_MAX_TOKENS = 5000
+PERIODIC_EXTRACTION_INTERVAL = 3
+
+SOAP_MODEL = os.environ.get("SOAP_MODEL", REPORT_MODEL)
+SOAP_MAX_TOKENS = 4000
 
 # `thinking_level` is the Gemini 3.x control. If you drop back to a 2.5 model,
 # switch to a token budget instead — see _thinking() in interview.py.
 THINKING_LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+
+# --- Embeddings (RAG) -------------------------------------------------------
+# Used by medbot/services/embedder.py and medbot/services/vector_store.py
+EMBEDDING_MODEL      = "gemini-embedding-2"   # Google Gemini embedding model
+EMBEDDING_DIMENSIONS = 768                     # Dimension of the embedding vector
+VECTOR_SEARCH_TOP_K  = 5                       # Default number of results to return
 
 # --- Interview limits -------------------------------------------------------
 # A hard stop so a confused or looping conversation cannot run forever.

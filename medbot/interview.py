@@ -7,7 +7,7 @@ render it live, and it handles the two functions the interviewer can call.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -18,9 +18,12 @@ from .config import (
     INTERVIEW_MODEL,
     INTERVIEW_THINKING,
     MAX_PATIENT_TURNS,
+    PERIODIC_EXTRACTION_INTERVAL,
 )
 from .languages import Language
 from .prompts import interviewer_system_prompt
+from .history_schema import HistoryState, FieldStatus, PresentingComplaint
+from .history_manager import next_question_guidance
 
 COMPLETE_INTAKE = types.FunctionDeclaration(
     name="complete_intake",
@@ -109,6 +112,10 @@ class Interview:
     client: object
     language: Language
     patient_name: str | None = None
+    patient_sex: str | None = None
+    patient_age: str | None = None
+    patient_height: str | None = None
+    patient_weight: str | None = None
 
     contents: list[types.Content] = field(default_factory=list)
     # Indices of user-role turns the app injected rather than the patient
@@ -122,6 +129,41 @@ class Interview:
     started_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+    history_state: HistoryState = field(default_factory=HistoryState)
+    question_plan: list[dict] = field(default_factory=list)
+    question_plan_index: int = 0
+    question_plan_attempted: bool = False
+    pending_qa_pairs: list[dict[str, str]] = field(default_factory=list)
+    periodic_analysis_handler: Callable[["Interview", list[dict[str, str]]], None] | None = None
+    ready_for_summary: bool = False
+    detected_red_flags: list[dict] = field(default_factory=list)
+    soap_summary: dict | None = None
+    summary_attempted: bool = False
+    summary_error: str | None = None
+
+    def __post_init__(self):
+        # Default informant to patient/self
+        self.history_state.informant.informant.value = "patient"
+        self.history_state.informant.informant.status = FieldStatus.CONFIRMED
+        self.history_state.informant.relation_to_patient.value = "self"
+        self.history_state.informant.relation_to_patient.status = FieldStatus.CONFIRMED
+
+        # Populate demographics from initial check-in details
+        if self.patient_name:
+            self.history_state.demographics.name.value = self.patient_name
+            self.history_state.demographics.name.status = FieldStatus.PATIENT_REPORTED
+        if self.patient_sex:
+            self.history_state.demographics.sex.value = self.patient_sex
+            self.history_state.demographics.sex.status = FieldStatus.PATIENT_REPORTED
+        if self.patient_age:
+            self.history_state.demographics.age.value = self.patient_age
+            self.history_state.demographics.age.status = FieldStatus.PATIENT_REPORTED
+        if self.patient_height:
+            self.history_state.demographics.height.value = self.patient_height
+            self.history_state.demographics.height.status = FieldStatus.PATIENT_REPORTED
+        if self.patient_weight:
+            self.history_state.demographics.weight.value = self.patient_weight
+            self.history_state.demographics.weight.status = FieldStatus.PATIENT_REPORTED
 
     # -- request config ----------------------------------------------------
     @property
@@ -150,9 +192,31 @@ class Interview:
         if self.finished:
             return
         self.patient_turns += 1
+        question = self._last_assistant_text() or "What has been bothering you?"
         self.contents.append(
             types.Content(role="user", parts=[types.Part(text=patient_text)])
         )
+        if self.patient_turns == 1 and not self.history_state.presenting_complaints:
+            self.history_state.presenting_complaints.append(PresentingComplaint(
+                complaint=patient_text,
+                original_patient_wording=patient_text,
+                status=FieldStatus.PATIENT_REPORTED,
+            ))
+        self.pending_qa_pairs.append({"question": question, "answer": patient_text})
+        if len(self.pending_qa_pairs) >= PERIODIC_EXTRACTION_INTERVAL:
+            batch = self.pending_qa_pairs[-PERIODIC_EXTRACTION_INTERVAL:]
+            self.pending_qa_pairs.clear()
+            if self.periodic_analysis_handler:
+                try:
+                    self.periodic_analysis_handler(self, batch)
+                except Exception as exc:
+                    # Extraction is advisory; a failed batch must never stop chat.
+                    print(f"Periodic extraction skipped: {exc}")
+
+        # Consume the saved, one-shot guideline plan before the generic intake
+        # checklist. No planner call is made from this per-message method.
+        guidance = self._next_question_guidance()
+        self._append_injected(guidance)
 
         if self.patient_turns >= MAX_PATIENT_TURNS:
             # Hard stop: wrap up cleanly instead of looping forever.
@@ -162,6 +226,58 @@ class Interview:
             )
 
         yield from self._run()
+
+    def set_question_plan(self, questions: list[dict]) -> None:
+        """Attach the plan persisted for this encounter; safe to call once."""
+        self.question_plan = sorted(questions, key=lambda item: item["priority"])
+        self.question_plan_index = 0
+        self.question_plan_attempted = True
+
+    def append_question_plan(self, questions: list[dict]) -> None:
+        """Append a persisted branch without disturbing questions already consumed."""
+        if questions:
+            self.question_plan.extend(sorted(questions, key=lambda item: item["priority"]))
+
+    def flush_pending_analysis(self) -> None:
+        """Analyze a final two-answer remainder before summary generation."""
+        if len(self.pending_qa_pairs) < 2 or not self.periodic_analysis_handler:
+            return
+        batch = self.pending_qa_pairs[-3:]
+        self.pending_qa_pairs.clear()
+        try:
+            self.periodic_analysis_handler(self, batch)
+        except Exception as exc:
+            print(f"Final periodic extraction skipped: {exc}")
+
+    def _last_assistant_text(self) -> str:
+        for content in reversed(self.contents):
+            if content.role != "model":
+                continue
+            text = "".join(
+                part.text for part in (content.parts or [])
+                if part.text and not part.thought
+            ).strip()
+            if text:
+                return text
+        return ""
+
+    def _next_question_guidance(self) -> str:
+        if self.ready_for_summary:
+            return (
+                "[System Guidance: The current history branch is exhausted and no additional "
+                "topics are required. Read back a concise patient-facing summary, ask for any "
+                "corrections, then complete the intake after confirmation.]"
+            )
+        if self.question_plan_index < len(self.question_plan):
+            item = self.question_plan[self.question_plan_index]
+            self.question_plan_index += 1
+            return (
+                "[System Guideline Question Plan: Ask the following saved question now, "
+                "using the patient's language and plain words. Do not add a diagnosis, "
+                "clinical claim, or treatment advice. "
+                f"Topic: {item['topic']}. Question: {item['question']}]"
+            )
+        return next_question_guidance(self.history_state)
 
     def note_uploads(self, descriptions: list[str]) -> Iterator[str]:
         """Tell the interviewer the patient just attached reports, and stream its reply.

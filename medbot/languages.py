@@ -87,8 +87,6 @@ def detect(client, text: str) -> Language:
                     "in the list or you are unsure, reply 'en'."
                 ),
                 max_output_tokens=16,
-                # Detection is pattern-matching, not reasoning — don't pay for thought.
-                thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
             ),
         )
         guess = (response.text or "").strip().lower()[:2]

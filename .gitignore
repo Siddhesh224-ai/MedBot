@@ -1,12 +1,21 @@
+
+alembic/
 # Patient conversations and reports — health information, never commit these.
 sessions/
 
 # .env holds the API key. .env.example is the template and IS committed.
 .env
+.env.example
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+node_modules/
 .idea/
 
 web/node_modules/
 web/dist/
+alembic.ini
+History taking format table 1 (1).png
+architecture.md
+

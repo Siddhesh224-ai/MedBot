@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import SESSIONS_DIR
 from .interview import Interview
-from .schema import DoctorReport
+from .history_schema import HistoryState
 
 
 def _slug(value: str | None) -> str:
@@ -31,7 +31,7 @@ def _root() -> Path:
     return Path(override) if override else SESSIONS_DIR
 
 
-def session_dir(patient_name: str | None) -> Path:
+def session_dir(patient_name: str | None, clinic_slug: str | None = None) -> Path:
     """Create and return a fresh folder for one visit.
 
     The folder name doubles as the session id in the web front end, so two
@@ -39,7 +39,11 @@ def session_dir(patient_name: str | None) -> Path:
     folder — hence the suffix rather than ``exist_ok=True``.
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    base = _root() / f"{stamp}-{_slug(patient_name)}"
+    root = _root()
+    if clinic_slug:
+        root = root / _slug(clinic_slug)
+        root.mkdir(parents=True, exist_ok=True)
+    base = root / f"{stamp}-{_slug(patient_name)}"
     path, n = base, 2
     while path.exists():
         path = base.with_name(f"{base.name}-{n}")
@@ -51,10 +55,11 @@ def session_dir(patient_name: str | None) -> Path:
 def save(
     directory: Path,
     interview: Interview,
-    report: DoctorReport | None,
+    report: HistoryState | None,
     report_markdown: str | None,
     attachments: list[dict] | None = None,
     status: str | None = None,
+    soap_report: dict | None = None,
 ) -> dict[str, Path]:
     """Write the transcript, the raw record and the doctor's report."""
     written: dict[str, Path] = {}
@@ -70,12 +75,21 @@ def save(
         "started_at": interview.started_at,
         "language": interview.language.code,
         "patient_name": interview.patient_name,
+        "chief_complaint": (
+            interview.history_state.presenting_complaints[0].complaint
+            if interview.history_state.presenting_complaints else None
+        ),
         "patient_turns": interview.patient_turns,
         "finished": interview.finished,
         "finished_reason": interview.finished_reason,
         "upload_requests": [asdict(r) for r in interview.upload_requests],
         "attachments": attachments or [],
         "report": report.model_dump() if report else None,
+        "history_state": interview.history_state.model_dump() if hasattr(interview, "history_state") else None,
+        "red_flags": getattr(interview, "detected_red_flags", []),
+        "soap_report": soap_report,
+        "summary_pending": bool(getattr(interview, "summary_error", None)),
+        "summary_error": getattr(interview, "summary_error", None),
     }
     record_path = directory / "session.json"
     record_path.write_text(

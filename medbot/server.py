@@ -9,17 +9,17 @@ never needed:
   upload panel should open) that the CLI printed as banners.
 * **File uploads** — test reports the patient already has, stored next to the
   transcript.
-* **A doctor's view** — read straight off disk, so a finished visit survives a
-  restart of this process.
+* **A doctor's view** — clinic-scoped PostgreSQL records with disk-backed raw
+  transcripts and attachment bytes.
 
 Run it with::
 
     uvicorn medbot.server:app --reload --port 8000
 
 State: live interviews are held in memory, keyed by the session folder name.
-Every completed visit is on disk, so a restart loses only conversations that
-are mid-flight. That is the right trade for a clinic-floor demo; a real
-deployment would put the live ones in Redis and everything else behind auth.
+Completed structured visits are in PostgreSQL and transcripts are checkpointed
+to disk. Clinic accounts and patient visit cookies protect their respective
+routes. A multi-process deployment still needs shared live-session state.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -41,6 +41,22 @@ from . import analysis, attachments as attachments_mod, report as report_mod, st
 from .config import DEFAULT_REPORT_LANGUAGE, SESSIONS_DIR
 from .interview import Interview
 from .languages import DEFAULT_LANGUAGE, LANGUAGES, Language, detect, resolve
+from .db.routes.patient import router as patient_router
+from .db.routes.doctor import router as doctor_db_router
+from .db.routes.auth import router as auth_router
+from .db.routes.public import router as public_router
+from .db.database import get_db
+from .auth import get_current_clinic, issue_visit_token, resolve_clinic_qr, verify_visit
+
+# DB integration — gracefully disabled if DATABASE_URL is not configured
+def _try_db_write(fn, *args, **kwargs):
+    """Best-effort DB write: logs errors but never breaks the main request."""
+    try:
+        fn(*args, **kwargs)
+    except Exception as exc:
+        import traceback
+        print(f"[DB write skipped] {exc}")
+        traceback.print_exc()
 
 # --- client -----------------------------------------------------------------
 try:  # load .env at import so /health can answer honestly before the first turn
@@ -109,6 +125,11 @@ class NewSession(BaseModel):
     # A language code, or "auto" to work it out from the first message.
     language: str = "en"
     report_language: str = DEFAULT_REPORT_LANGUAGE
+    sex: str | None = None
+    age: str | None = None
+    height: str | None = None
+    weight: str | None = None
+    clinic_token: str = Field(min_length=20, max_length=200)
 
 
 class Message(BaseModel):
@@ -194,6 +215,7 @@ def health() -> dict:
             os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         ),
         "analysis_available": analysis.AVAILABLE,
+        "clinic_auth_configured": len(os.environ.get("AUTH_SECRET_KEY", "")) >= 32,
     }
 
 
@@ -211,7 +233,7 @@ def languages() -> list[dict]:
 
 
 @api.post("/sessions")
-def create_session(body: NewSession) -> dict:
+def create_session(body: NewSession, response: Response) -> dict:
     client()  # fail here, at check-in, rather than mid-conversation
     try:
         language = resolve(body.language) or DEFAULT_LANGUAGE
@@ -219,17 +241,66 @@ def create_session(body: NewSession) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    from .db.database import get_session
+    from .db.models import EncounterStatus
+    from .db.repositories import EncounterRepository, PatientRepository
+
+    db = get_session()
+    clinic = resolve_clinic_qr(db, body.clinic_token)
+    if not clinic:
+        db.close()
+        raise HTTPException(status_code=404, detail="This clinic QR code is invalid or has been replaced.")
+    clinic_data = {"id": clinic.id, "name": clinic.name, "slug": clinic.slug}
+
     name = (body.patient_name or "").strip() or None
     directory = storage.session_dir(name)
-    interview = Interview(client=client(), language=language, patient_name=name)
+    interview = Interview(
+        client=client(),
+        language=language,
+        patient_name=name,
+        patient_sex=body.sex,
+        patient_age=body.age,
+        patient_height=body.height,
+        patient_weight=body.weight,
+    )
     session = LiveSession(
         id=directory.name,
         directory=directory,
         interview=interview,
         report_language=report_language,
     )
+    interview.periodic_analysis_handler = _run_periodic_analysis
     SESSIONS[session.id] = session
     _checkpoint(session)
+
+    try:
+        p_repo = PatientRepository(db)
+        e_repo = EncounterRepository(db)
+        patient = p_repo.create(
+            name=name,
+            age=body.age,
+            sex=body.sex,
+            height=body.height,
+            weight=body.weight,
+            clinic_id=clinic.id,
+        )
+        encounter = e_repo.create(
+            patient_id=patient.id,
+            session_id=directory.name,
+            language=language.code,
+            report_language=report_language.code,
+            clinic_id=clinic.id,
+        )
+        e_repo.update_status(encounter, EncounterStatus.INTAKE_IN_PROGRESS)
+        issue_visit_token(encounter, response)
+        db.commit()
+        encounter_id = encounter.id
+    except Exception:
+        db.rollback()
+        SESSIONS.pop(session.id, None)
+        raise
+    finally:
+        db.close()
 
     return {
         "id": session.id,
@@ -238,12 +309,26 @@ def create_session(body: NewSession) -> dict:
         "language_name": language.native_name,
         "report_language": report_language.code,
         "started_at": interview.started_at,
+        "encounter_id": encounter_id,
+        "clinic": clinic_data,
     }
 
 
+def _authorize_patient(request: Request, session_id: str) -> None:
+    from .db.database import get_session
+    from .db.repositories import EncounterRepository
+
+    db = get_session()
+    try:
+        verify_visit(request, EncounterRepository(db).get_by_session_id(session_id))
+    finally:
+        db.close()
+
+
 @api.post("/sessions/{session_id}/open")
-def open_session(session_id: str) -> StreamingResponse:
+def open_session(session_id: str, request: Request) -> StreamingResponse:
     """The interviewer's greeting."""
+    _authorize_patient(request, session_id)
     session = live(session_id)
     if session.interview.contents:
         raise HTTPException(status_code=409, detail="This check-in has already started.")
@@ -251,17 +336,99 @@ def open_session(session_id: str) -> StreamingResponse:
 
 
 @api.post("/sessions/{session_id}/messages")
-def send_message(session_id: str, body: Message) -> StreamingResponse:
+def send_message(session_id: str, body: Message, request: Request) -> StreamingResponse:
+    _authorize_patient(request, session_id)
     session = live(session_id)
     if session.interview.finished:
         raise HTTPException(status_code=409, detail="This check-in is already finished.")
 
-    return _sse_response(stream(session, session.interview.reply(body.text.strip())))
+    patient_text = body.text.strip()
+    _prepare_initial_question_plan(session, patient_text)
+    return _sse_response(stream(session, session.interview.reply(patient_text)))
+
+
+def _prepare_initial_question_plan(session: LiveSession, complaint: str) -> None:
+    """Plan once after the first complaint; failures preserve the legacy flow."""
+    interview = session.interview
+    if interview.question_plan_attempted:
+        return
+    interview.question_plan_attempted = True
+
+    def _db_plan():
+        from .db.database import get_session
+        from .db.repositories import EncounterRepository
+        from .services.question_planner import create_question_plan_for_encounter
+
+        db = get_session()
+        try:
+            repo = EncounterRepository(db)
+            encounter = repo.get_by_session_id(session.id)
+            if not encounter:
+                return
+            repo.set_chief_complaint(encounter, complaint)
+            plan = create_question_plan_for_encounter(
+                db, encounter, client=client()
+            )
+            db.commit()
+            interview.set_question_plan(plan.questions)
+        finally:
+            db.close()
+
+    _try_db_write(_db_plan)
+
+
+def _run_periodic_analysis(interview: Interview, qa_pairs: list[dict[str, str]]) -> None:
+    """Persist one three-answer batch; errors are contained by Interview.reply."""
+    from .db.database import get_session
+    from .db.repositories import EncounterRepository
+    from .services.periodic_extraction import analyze_answer_batch
+
+    session = next((item for item in SESSIONS.values() if item.interview is interview), None)
+    if not session:
+        return
+    db = get_session()
+    try:
+        encounter = EncounterRepository(db).get_by_session_id(session.id)
+        if not encounter:
+            return
+        outcome = analyze_answer_batch(
+            db,
+            encounter,
+            qa_pairs,
+            interview.history_state,
+            {
+                "patient_turns": interview.patient_turns,
+                "question_plan_index": interview.question_plan_index,
+                "remaining_plan_topics": [
+                    item["topic"] for item in interview.question_plan[interview.question_plan_index:]
+                ],
+                "ready_for_summary": interview.ready_for_summary,
+            },
+            client=client(),
+        )
+        db.commit()
+        interview.history_state = outcome.history
+        interview.append_question_plan(outcome.appended_questions)
+        interview.ready_for_summary = outcome.ready_for_summary
+        known = {
+            (item["description"].casefold(), item["severity"])
+            for item in interview.detected_red_flags
+        }
+        interview.detected_red_flags.extend(
+            item for item in outcome.red_flags
+            if (item["description"].casefold(), item["severity"]) not in known
+        )
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 @api.post("/sessions/{session_id}/detect-language")
-def detect_language(session_id: str, body: Message) -> dict:
+def detect_language(session_id: str, body: Message, request: Request) -> dict:
     """Work out the patient's language from a sample before the interview opens."""
+    _authorize_patient(request, session_id)
     session = live(session_id)
     if session.interview.contents:
         raise HTTPException(status_code=409, detail="Too late — the interview has started.")
@@ -275,9 +442,11 @@ def detect_language(session_id: str, body: Message) -> dict:
 @api.post("/sessions/{session_id}/attachments")
 async def upload(
     session_id: str,
+    request: Request,
     file: UploadFile = File(...),
     kind: str = Form(""),
 ) -> dict:
+    _authorize_patient(request, session_id)
     session = live(session_id)
     data = await file.read()
     try:
@@ -292,12 +461,34 @@ async def upload(
     record["analysis_status"] = "available" if analysis.AVAILABLE else "not_implemented"
     session.attachments.append(record)
     _checkpoint(session)
+    def _db_attachment():
+        from .db.database import get_session
+        from .db.repositories import EncounterRepository
+        db = get_session()
+        try:
+            repo = EncounterRepository(db)
+            encounter = repo.get_by_session_id(session_id)
+            if encounter:
+                repo.save_attachment_record(
+                    encounter,
+                    filename=saved.filename,
+                    content_type=saved.content_type,
+                    storage_path=str(attachments_mod.path_of(session.directory, saved)),
+                    size_bytes=saved.size_bytes,
+                    kind=saved.kind,
+                    attachment_key=saved.id,
+                )
+                db.commit()
+        finally:
+            db.close()
+    _try_db_write(_db_attachment)
     return record
 
 
 @api.post("/sessions/{session_id}/attachments/acknowledge")
-def acknowledge(session_id: str) -> StreamingResponse:
+def acknowledge(session_id: str, request: Request) -> StreamingResponse:
     """Let the interviewer respond to files that were just attached."""
+    _authorize_patient(request, session_id)
     session = live(session_id)
     pending = [a for a in session.attachments if not a.get("acknowledged")]
     for item in pending:
@@ -307,20 +498,38 @@ def acknowledge(session_id: str) -> StreamingResponse:
 
 
 @api.delete("/sessions/{session_id}/attachments/{attachment_id}")
-def remove_attachment(session_id: str, attachment_id: str) -> dict:
+def remove_attachment(session_id: str, attachment_id: str, request: Request) -> dict:
+    _authorize_patient(request, session_id)
     session = live(session_id)
     for index, item in enumerate(session.attachments):
         if item["id"] == attachment_id:
             attachments_mod.remove(session.directory, item)
             session.attachments.pop(index)
             _checkpoint(session)
+            def _db_remove_attachment():
+                from .db.database import get_session
+                from .db.repositories import EncounterRepository
+                db = get_session()
+                try:
+                    encounter = EncounterRepository(db).get_by_session_id(session_id)
+                    attachment = next(
+                        (entry for entry in (encounter.attachments if encounter else []) if entry.attachment_key == attachment_id),
+                        None,
+                    )
+                    if attachment:
+                        db.delete(attachment)
+                        db.commit()
+                finally:
+                    db.close()
+            _try_db_write(_db_remove_attachment)
             return {"removed": attachment_id}
     raise HTTPException(status_code=404, detail="No such attachment.")
 
 
 @api.get("/sessions/{session_id}/attachments/{attachment_id}/file")
-def attachment_file(session_id: str, attachment_id: str) -> FileResponse:
+def attachment_file(session_id: str, attachment_id: str, request: Request) -> FileResponse:
     """Serve the patient's own document to the doctor's view, read from disk."""
+    _authorize_patient(request, session_id)
     directory, record = _on_disk(session_id)
     for item in record.get("attachments", []):
         if item["id"] == attachment_id:
@@ -337,8 +546,9 @@ def attachment_file(session_id: str, attachment_id: str) -> FileResponse:
 
 
 @api.get("/sessions/{session_id}/attachments/{attachment_id}/analysis")
-def attachment_analysis(session_id: str, attachment_id: str) -> dict:
+def attachment_analysis(session_id: str, attachment_id: str, request: Request) -> dict:
     """Future scope. Answers honestly rather than 404-ing, so the UI can say why."""
+    _authorize_patient(request, session_id)
     _on_disk(session_id)
     if not analysis.AVAILABLE:
         return {
@@ -351,8 +561,9 @@ def attachment_analysis(session_id: str, attachment_id: str) -> dict:
 
 # --- finishing and the doctor's view ----------------------------------------
 @api.post("/sessions/{session_id}/finish")
-def finish(session_id: str) -> dict:
+def finish(session_id: str, request: Request) -> dict:
     """Write the doctor's report. Safe to call on an interview cut short."""
+    _authorize_patient(request, session_id)
     session = live(session_id)
     interview = session.interview
 
@@ -360,7 +571,9 @@ def finish(session_id: str) -> dict:
         raise HTTPException(status_code=400, detail="Nothing was said, so there is nothing to report.")
 
     with session.lock:
+        interview.flush_pending_analysis()
         report = markdown = None
+        soap_payload = interview.soap_summary
         error = None
         try:
             report = report_mod.generate(
@@ -372,14 +585,65 @@ def finish(session_id: str) -> dict:
             # to know this patient checked in.
             error = _friendly(exc)
 
+        if not interview.summary_attempted:
+            interview.summary_attempted = True
+            try:
+                from .services.soap_generator import SOAPGenerationService, history_has_patient_data
+                include_transcript = bool(interview.pending_qa_pairs) or not history_has_patient_data(
+                    interview.history_state
+                )
+                soap_payload = SOAPGenerationService(client()).generate(
+                    interview.history_state,
+                    interview.detected_red_flags,
+                    interview.transcript() if include_transcript else "",
+                ).model_dump()
+                interview.soap_summary = soap_payload
+                interview.summary_error = None
+            except Exception as exc:
+                interview.summary_error = _friendly(exc)
+                error = error or interview.summary_error
+        elif interview.summary_error:
+            error = error or interview.summary_error
+
         storage.save(
             session.directory,
             interview,
             report,
             markdown,
             session.attachments,
-            status="complete",
+            status="complete" if soap_payload else "summary-pending",
+            soap_report=soap_payload,
         )
+
+    # --- persist final state to PostgreSQL (best-effort) ---
+    def _db_finish():
+        from .db.database import get_session
+        from .db.repositories import EncounterRepository, HistoryRepository, SOAPReportRepository
+        from .db.models import EncounterStatus
+        db = get_session()
+        try:
+            e_repo = EncounterRepository(db)
+            enc = e_repo.get_by_session_id(session.id)
+            if enc:
+                e_repo.update_report(
+                    enc,
+                    report.model_dump() if report else None,
+                    markdown,
+                )
+                if hasattr(interview, "history_state"):
+                    e_repo.update_history(enc, interview.history_state.model_dump())
+                    h_repo = HistoryRepository(db)
+                    h_repo.save(enc, interview.history_state.model_dump())
+                if soap_payload:
+                    SOAPReportRepository(db).save(enc, soap_payload)
+                    e_repo.update_status(enc, EncounterStatus.READY_FOR_DOCTOR)
+                else:
+                    e_repo.update_status(enc, EncounterStatus.SUMMARY_PENDING)
+                db.commit()
+        finally:
+            db.close()
+    _try_db_write(_db_finish)
+    # --- end DB ---
 
     return {
         "id": session.id,
@@ -387,6 +651,8 @@ def finish(session_id: str) -> dict:
         "markdown": markdown,
         "error": error,
         "attachments": session.attachments,
+        "soap_report": soap_payload,
+        "summary_pending": soap_payload is None,
     }
 
 
@@ -402,22 +668,35 @@ def _on_disk(session_id: str) -> tuple[Path, dict]:
 
 
 @api.get("/doctor/sessions")
-def queue() -> list[dict]:
+def queue(
+    principal=Depends(get_current_clinic),
+    db=Depends(get_db),
+) -> list[dict]:
     """The waiting list, newest first."""
     root = sessions_root()
     if not root.exists():
         return []
 
+    from .db.repositories import DoctorRepository
+    allowed = {
+        encounter.session_id
+        for encounter in DoctorRepository(db).get_queue(principal.clinic.id)
+        if encounter.session_id
+    }
     rows = []
     for directory in sorted(root.iterdir(), reverse=True):
         record_path = directory / "session.json"
         if not directory.is_dir() or not record_path.exists():
+            continue
+        if directory.name not in allowed:
             continue
         try:
             record = json.loads(record_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
         report = record.get("report") or {}
+        soap = record.get("soap_report") or {}
+        red_flags = record.get("red_flags") or []
         rows.append(
             {
                 "id": directory.name,
@@ -427,15 +706,25 @@ def queue() -> list[dict]:
                 "started_at": record.get("started_at"),
                 "saved_at": record.get("saved_at"),
                 "language": record.get("language"),
-                "summary": report.get("one_line_summary"),
+                "summary": soap.get("subjective") or report.get("one_line_summary"),
                 "attachment_count": len(record.get("attachments") or []),
+                "has_urgent_red_flag": any(
+                    item.get("severity") == "URGENT" for item in red_flags
+                ),
             }
         )
     return rows
 
 
 @api.get("/doctor/sessions/{session_id}")
-def doctor_session(session_id: str) -> dict:
+def doctor_session(
+    session_id: str,
+    principal=Depends(get_current_clinic),
+    db=Depends(get_db),
+) -> dict:
+    from .db.repositories import EncounterRepository
+    if not EncounterRepository(db).get_by_session_id(session_id, principal.clinic.id):
+        raise HTTPException(status_code=404, detail="No such session.")
     directory, record = _on_disk(session_id)
     markdown_path = directory / "doctor-report.md"
     transcript_path = directory / "transcript.txt"
@@ -475,11 +764,18 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "https://book-limelight-scooter.ngrok-free.dev",
     ],
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 app.include_router(api)
+# Register new DB-backed routes
+app.include_router(patient_router, prefix="/api")
+app.include_router(doctor_db_router, prefix="/api")
+app.include_router(auth_router, prefix="/api")
+app.include_router(public_router, prefix="/api")
 
 
 @app.get("/")
