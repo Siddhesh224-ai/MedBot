@@ -2,8 +2,14 @@
 // to know a URL or how server-sent events are framed.
 
 async function request(path, options = {}) {
+  const csrf = document.cookie.split('; ').find((row) => row.startsWith('medbot_csrf='))?.split('=')[1]
+  const headers = options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }
+  if (csrf && !['GET', 'HEAD'].includes((options.method || 'GET').toUpperCase())) {
+    headers['X-CSRF-Token'] = decodeURIComponent(csrf)
+  }
   const response = await fetch(`/api${path}`, {
-    headers: options.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers,
     ...options,
   })
   if (!response.ok) {
@@ -16,13 +22,16 @@ async function request(path, options = {}) {
     } catch {
       /* a non-JSON error body: keep the status line */
     }
-    throw new Error(detail)
+    const error = new Error(detail)
+    error.status = response.status
+    throw error
   }
   return response.status === 204 ? null : response.json()
 }
 
 export const getHealth = () => request('/health')
 export const getLanguages = () => request('/languages')
+export const getClinicFromQr = (token) => request(`/public/clinics/${encodeURIComponent(token)}`)
 
 export const startSession = (payload) =>
   request('/sessions', { method: 'POST', body: JSON.stringify(payload) })
@@ -42,11 +51,19 @@ export function uploadReport(id, file, kind) {
 export const deleteReport = (id, attachmentId) =>
   request(`/sessions/${id}/attachments/${attachmentId}`, { method: 'DELETE' })
 
-export const fileUrl = (id, attachmentId) =>
-  `/api/sessions/${id}/attachments/${attachmentId}/file`
+export const fileUrl = (encounterId, attachmentId) =>
+  `/api/doctor/encounters/${encounterId}/attachments/${attachmentId}/file`
 
-export const getQueue = () => request('/doctor/sessions')
-export const getDoctorSession = (id) => request(`/doctor/sessions/${id}`)
+export const loginClinic = (email, password) =>
+  request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
+export const getCurrentClinic = () => request('/auth/me')
+export const logoutClinic = () => request('/auth/logout', { method: 'POST' })
+export const getClinicQr = () => request('/clinic/qr')
+export const rotateClinicQr = () => request('/clinic/qr/rotate', { method: 'POST' })
+export const clinicQrImageUrl = () => '/api/clinic/qr.png'
+
+export const getQueue = () => request('/doctor/queue')
+export const getDoctorSession = (id) => request(`/doctor/encounters/${id}`)
 export const getAnalysis = (id, attachmentId) =>
   request(`/sessions/${id}/attachments/${attachmentId}/analysis`)
 
@@ -65,6 +82,7 @@ export async function streamTurn(path, { body, on, signal } = {}) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin',
     signal,
   })
 

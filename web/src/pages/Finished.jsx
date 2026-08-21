@@ -1,5 +1,3 @@
-import { CLINIC } from '../clinic.js'
-
 /** The last thing the patient sees: what was sent, and what to do now. */
 export default function Finished({ session, result, files, onLeave }) {
   const report = result.report
@@ -10,8 +8,8 @@ export default function Finished({ session, result, files, onLeave }) {
         <div className="done-tick" aria-hidden="true">✓</div>
         <h1>Thank you{session.patient_name ? `, ${session.patient_name.split(' ')[0]}` : ''}</h1>
         <p>
-          Your summary is waiting for {CLINIC.doctor}. Please take a seat — you will be
-          called for {CLINIC.room}.
+          Your answers are ready for the clinician at {session.clinic?.name || 'your clinic'}.
+          Please take a seat and wait to be called.
         </p>
 
         {files.length > 0 && (
@@ -27,21 +25,13 @@ export default function Finished({ session, result, files, onLeave }) {
           </div>
         )}
 
-        {report && (
-          <div className="done-summary">
-            <h4>What your doctor will read first</h4>
-            <p style={{ margin: 0 }}>{report.one_line_summary}</p>
-          </div>
-        )}
-
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 26, flexWrap: 'wrap' }}>
           <button className="btn ghost" onClick={onLeave}>Start another check-in</button>
-          <a className="btn" href={`#/doctor/${session.id}`}>Open the clinician view</a>
         </div>
 
         <p className="footnote" style={{ marginTop: 18, padding: 0 }}>
           Nothing here is a diagnosis. If you feel worse while waiting, tell reception
-          or call {CLINIC.supportLine}.
+          or contact clinic staff immediately.
         </p>
       </div>
     </div>

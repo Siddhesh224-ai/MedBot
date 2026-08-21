@@ -5,6 +5,9 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    allowedHosts: [
+      'book-limelight-scooter.ngrok-free.dev',
+    ],
     proxy: {
       // Everything under /api goes to the Python server. Same-origin in the
       // browser, so no CORS and no API base URL to configure anywhere.

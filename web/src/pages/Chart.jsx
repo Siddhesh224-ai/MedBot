@@ -1,169 +1,107 @@
 import { useState } from 'react'
 import AttachmentViewer from '../components/AttachmentViewer.jsx'
-import ReportAnalysis from '../components/ReportAnalysis.jsx'
 import { fileUrl } from '../api.js'
 
-const NOT_DISCUSSED = 'Not discussed'
-const said = (value) => value && value !== NOT_DISCUSSED
-
-function Section({ title, children, tone }) {
-  return (
-    <section className={`card section ${tone || ''}`}>
-      <h3>{title}</h3>
-      {children}
-    </section>
-  )
+function value(field) {
+  if (!field || ['NOT_ASKED', 'NOT_APPLICABLE'].includes(field.status)) return null
+  if (field.status === 'UNKNOWN') return 'Patient does not know'
+  if (field.status === 'DECLINED') return 'Patient declined'
+  return field.value || null
 }
 
-/** One patient's pre-appointment summary, laid out to be read top to bottom. */
+function CompactList({ items, empty = 'Nothing relevant was reported.' }) {
+  const visible = items.filter((item) => item?.value)
+  if (!visible.length) return <p className="muted">{empty}</p>
+  return <dl className="compact-list">{visible.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+}
+
+function Detail({ title, children, open = false }) {
+  return <details className="card detail" open={open}><summary>{title}</summary><div className="detail-body">{children}</div></details>
+}
+
 export default function Chart({ id, data }) {
-  const [open, setOpen] = useState(null)
-  const [showTranscript, setShowTranscript] = useState(false)
-  const report = data.report
+  const [openAttachment, setOpenAttachment] = useState(null)
+  const hs = data.history_state || {}
+  const brief = data.clinical_brief || { facts: [], attention_items: [], timeline: [], open_questions: [], medications: [], allergies: {} }
+  const patient = data.patient || {}
   const attachments = data.attachments || []
+  const soap = data.soap_report
+
+  const past = hs.past_history || {}
+  const family = hs.family_history || {}
+  const personal = hs.personal_history || {}
+  const occupation = hs.occupational_history || {}
+  const social = hs.social_history || {}
 
   return (
-    <div className="chart-inner">
-      <header className="card chart-head">
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span className={`chip ${report ? 'done' : 'pending'}`}>{report ? 'summary ready' : 'no report yet'}</span>
-          {attachments.length > 0 && <span className="chip soon">{attachments.length} report{attachments.length > 1 ? 's' : ''} attached</span>}
-          <span style={{ marginLeft: 'auto', fontSize: 13, color: 'var(--ink-3)' }}>
-            {data.status === 'complete' ? 'Check-in complete' : 'Check-in still in progress'}
-          </span>
-        </div>
-
-        <p className="one-liner">
-          {report?.one_line_summary || 'No summary was written for this visit — the transcript below is the record.'}
-        </p>
-
-        <div className="facts">
-          <div className="fact"><div className="k">Patient</div><div className="v">{report?.patient_name || data.patient_name || 'Unnamed'}</div></div>
-          <div className="fact"><div className="k">Age / sex</div><div className="v">{report?.age_and_sex || '—'}</div></div>
-          <div className="fact"><div className="k">Interviewed in</div><div className="v">{report?.interview_language || data.language || '—'}</div></div>
-          <div className="fact"><div className="k">Messages</div><div className="v">{data.patient_turns ?? 0}</div></div>
-        </div>
+    <div className="handoff">
+      <header className="handoff-head">
+        <div className="handoff-kicker"><span className="chip done">Patient handoff</span><span>{data.status.replaceAll('_', ' ').toLowerCase()}</span></div>
+        <h1>{brief.chief_complaint || data.chief_complaint || 'Chief complaint not recorded'}</h1>
+        <div className="patient-line"><strong>{patient.name || 'Unnamed patient'}</strong><span>{[patient.age, patient.sex].filter(Boolean).join(' · ') || 'Age/sex not recorded'}</span><span>{data.language?.toUpperCase()}</span><span>{attachments.length} attachment{attachments.length === 1 ? '' : 's'}</span></div>
       </header>
 
-      {/* Tests and the files themselves — the reason a doctor opens this page early. */}
-      <Section title="Tests already done">
-        {report?.tests_already_done?.length > 0 ? (
-          <ul className="list-plain">
-            {report.tests_already_done.map((test, index) => (
-              <li key={index}>
-                <div className="test-row">
-                  <strong>{test.test}</strong>
-                  <span className="when">{[test.when, test.where].filter(said).join(' · ')}</span>
-                </div>
-                {said(test.result_in_patients_words) && (
-                  <div className="sub">Patient was told: {test.result_in_patients_words}</div>
-                )}
-                {said(test.report_available) && <div className="sub">Report: {test.report_available}</div>}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="prose" style={{ color: 'var(--ink-3)' }}>
-            {report ? 'None mentioned.' : 'No report yet.'}
-          </p>
-        )}
-      </Section>
+      {brief.attention_items.length > 0 && <section className="attention-strip">
+        <h2>Needs attention</h2>
+        <div>{brief.attention_items.map((item, index) => <article key={`${item.kind}-${index}`} className={item.kind === 'allergy' ? 'allergy-item' : 'flag-item'}><strong>{item.kind === 'allergy' ? 'Allergy' : item.severity}</strong><span>{item.text}</span></article>)}</div>
+        <small>Patient-reported observations for clinician review; not diagnoses or automated triage.</small>
+      </section>}
 
-      <Section title={`Reports the patient attached${attachments.length ? ` (${attachments.length})` : ''}`}>
-        {attachments.length === 0 ? (
-          <p className="prose" style={{ color: 'var(--ink-3)' }}>Nothing attached at check-in.</p>
-        ) : (
-          <div className="attach-grid">
-            {attachments.map((file) => (
-              <button className="attach" key={file.id} onClick={() => setOpen(file)}>
-                <span className="preview">
-                  {file.content_type?.startsWith('image/')
-                    ? <img src={fileUrl(id, file.id)} alt="" loading="lazy" />
-                    : <span className="glyph">{(file.content_type || '').includes('pdf') ? 'PDF' : 'FILE'}</span>}
-                </span>
-                <span className="body">
-                  <span className="k">{file.kind || 'Test report'}</span>
-                  <span className="f" title={file.filename}>{file.filename}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-        <ReportAnalysis available={data.analysis_available} message={data.analysis_message} />
-      </Section>
+      <section className="card brief-card">
+        <div className="section-title"><div><span>30-second brief</span><h2>What matters for this visit</h2></div><span className="source-note">Patient-reported unless stated otherwise</span></div>
+        {brief.facts.length ? <div className="brief-grid">{brief.facts.map((fact) => <div className="brief-fact" key={fact.label}><span>{fact.label}</span><strong>{fact.value}</strong></div>)}</div> : <p className="muted">Structured details are still being collected. The transcript remains available below.</p>}
+      </section>
 
-      {report && (
-        <>
-          <Section title="In the patient’s own words">
-            <blockquote className="quote">{report.main_concern_in_patients_words}</blockquote>
-          </Section>
+      <div className="handoff-two">
+        <section className="card timeline-card">
+          <div className="section-title"><h2>Timeline</h2></div>
+          {brief.timeline.length ? <ol className="timeline">{brief.timeline.map((event, index) => <li key={index}><span>{event.when}</span><p>{event.event}</p></li>)}</ol> : <p className="muted">No reliable chronology was established.</p>}
+        </section>
+        <section className={`card gaps-card ${brief.open_questions.length ? 'has-gaps' : ''}`}>
+          <div className="section-title"><h2>Clarify in consultation</h2></div>
+          {brief.open_questions.length ? <ul>{brief.open_questions.map((question) => <li key={question}>{question}</li>)}</ul> : <p className="muted">No high-value intake gaps identified.</p>}
+        </section>
+      </div>
 
-          <Section title="Symptoms">
-            {report.symptoms?.length ? report.symptoms.map((symptom, index) => (
-              <article className="symptom" key={index}>
-                <h4>{index + 1}. {symptom.problem}</h4>
-                <dl>
-                  <div className="pair"><dt>Where</dt><dd>{symptom.where_in_the_body}</dd></div>
-                  <div className="pair"><dt>Started</dt><dd>{symptom.when_it_started}</dd></div>
-                  <div className="pair"><dt>Since then</dt><dd>{symptom.how_it_has_changed}</dd></div>
-                  <div className="pair"><dt>Pattern</dt><dd>{symptom.pattern}</dd></div>
-                  <div className="pair"><dt>Severity</dt><dd>{symptom.severity_out_of_10}</dd></div>
-                  <div className="pair"><dt>Worse with</dt><dd>{symptom.makes_it_worse}</dd></div>
-                  <div className="pair"><dt>Better with</dt><dd>{symptom.makes_it_better}</dd></div>
-                  <div className="pair"><dt>Alongside</dt><dd>{symptom.other_symptoms_with_it}</dd></div>
-                </dl>
-              </article>
-            )) : <p className="prose">{NOT_DISCUSSED}</p>}
-          </Section>
+      <section className="card meds-card">
+        <div><h2>Medications</h2>{brief.medications.length ? <ul className="med-list">{brief.medications.map((med, index) => <li key={`${med.name}-${index}`}><strong>{med.name}</strong><span>{[med.dose, med.frequency, med.duration, med.reason && `for ${med.reason}`].filter(Boolean).join(' · ') || 'Details not reported'}</span></li>)}</ul> : <p className="muted">No current medications recorded.</p>}</div>
+        <div><h2>Allergies</h2><CompactList items={[{ label: 'Drug', value: brief.allergies.drug }, { label: 'Other', value: brief.allergies.other }]} empty="Allergy status was not established." /></div>
+      </section>
 
-          <Section title="Timeline"><p className="prose">{report.timeline}</p></Section>
-          <Section title="Already tried"><p className="prose">{report.already_tried}</p></Section>
+      <Detail title="Past medical and surgical history">
+        <CompactList items={[
+          { label: 'Similar illness', value: value(past.similar_illness_in_past) },
+          { label: 'Hospitalisations', value: value(past.previous_hospitalizations) },
+          { label: 'Surgeries', value: value(past.previous_surgeries) },
+          { label: 'Other relevant history', value: value(past.other_relevant_past_illnesses) },
+        ]} />
+      </Detail>
 
-          <Section title="Current medications">
-            {report.current_medications?.length ? (
-              <ul className="list-plain">
-                {report.current_medications.map((drug, index) => (
-                  <li key={index}>
-                    <strong>{drug.name}</strong>
-                    <div className="sub">{drug.dose_and_frequency} · for {drug.reason}</div>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="prose">{NOT_DISCUSSED}</p>}
-          </Section>
+      <Detail title="Family, social and lifestyle history">
+        <CompactList items={[
+          { label: 'Family history', value: value(family.other_relevant_history) || value(family.similar_illness) },
+          { label: 'Smoking', value: value(personal.smoking?.status) },
+          { label: 'Alcohol', value: value(personal.alcohol?.status) },
+          { label: 'Occupation', value: value(occupation.current_occupation) },
+          { label: 'Relevant exposures', value: value(occupation.relevant_exposures) || value(social.relevant_environmental_exposures) },
+          { label: 'Travel', value: value(social.travel_history) },
+        ]} />
+      </Detail>
 
-          <Section title="Background">
-            <ul className="list-plain">
-              <li><strong>Medical history</strong><div className="sub">{report.relevant_medical_history}</div></li>
-              <li><strong>Allergies</strong><div className="sub">{report.allergies}</div></li>
-              <li><strong>Family history</strong><div className="sub">{report.family_history}</div></li>
-              <li><strong>Lifestyle / social</strong><div className="sub">{report.lifestyle_and_social}</div></li>
-            </ul>
-          </Section>
+      <Detail title={`Attachments (${attachments.length})`} open={attachments.length > 0}>
+        {attachments.length ? <div className="attach-grid">{attachments.map((file) => <button className="attach" key={file.id} onClick={() => setOpenAttachment(file)}><span className="preview">{file.content_type?.startsWith('image/') ? <img src={fileUrl(id, file.id)} alt="" /> : <span className="glyph">{file.content_type?.includes('pdf') ? 'PDF' : 'FILE'}</span>}</span><span className="body"><span className="k">{file.kind || 'Report'}</span><span className="f">{file.filename}</span></span></button>)}</div> : <p className="muted">No files attached.</p>}
+      </Detail>
 
-          <Section title="What the patient wants to ask">
-            <p className="prose">{report.patient_questions_for_doctor}</p>
-          </Section>
+      <Detail title="Generated SOAP documentation">
+        {soap ? <div className="soap-grid"><div><h3>Subjective</h3><p>{soap.subjective || 'Not recorded.'}</p></div><div><h3>Objective</h3><p>{soap.objective || 'No objective examination findings were provided.'}</p></div><div><h3>Assessment notes</h3><p>{soap.assessment_notes || 'Not recorded.'}</p></div><div><h3>Plan notes</h3><p>{soap.plan_notes || 'Not recorded.'}</p></div></div> : <p className="muted">SOAP generation is pending. The structured handoff above remains available.</p>}
+      </Detail>
 
-          <Section title="Not established in the interview">
-            <p className="prose">{report.information_gaps}</p>
-          </Section>
-        </>
-      )}
+      <Detail title={`Raw transcript (${data.message_count || 0} saved messages)`}>
+        <pre className="transcript">{data.transcript || 'No transcript is available.'}</pre>
+      </Detail>
 
-      <Section title="Full transcript">
-        <button className="btn quiet" onClick={() => setShowTranscript((on) => !on)}>
-          {showTranscript ? 'Hide' : 'Show'} the conversation as it happened
-        </button>
-        {showTranscript && <pre className="transcript" style={{ marginTop: 12 }}>{data.transcript || 'No transcript.'}</pre>}
-      </Section>
-
-      <p className="footnote">
-        Collected by an automated intake assistant from the patient’s own account. Not a
-        clinical assessment, not verified, and contains no diagnosis.
-      </p>
-
-      {open && <AttachmentViewer sessionId={id} attachment={open} onClose={() => setOpen(null)} />}
+      <p className="handoff-disclaimer">Collected from the patient’s own account by an automated intake assistant. Not verified, not a diagnosis, and not treatment advice.</p>
+      {openAttachment && <AttachmentViewer sessionId={id} attachment={openAttachment} onClose={() => setOpenAttachment(null)} />}
     </div>
   )
 }

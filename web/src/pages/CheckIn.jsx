@@ -11,7 +11,7 @@ function nextSlot() {
   })
 }
 
-export default function CheckIn({ health, onStarted }) {
+export default function CheckIn({ health, clinic, clinicToken, onStarted }) {
   const [languages, setLanguages] = useState([])
   const [name, setName] = useState('')
   const [language, setLanguage] = useState('en')
@@ -19,6 +19,10 @@ export default function CheckIn({ health, onStarted }) {
   const [consented, setConsented] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [sex, setSex] = useState('Male')
+  const [age, setAge] = useState('')
+  const [height, setHeight] = useState('')
+  const [weight, setWeight] = useState('')
 
   useEffect(() => { getLanguages().then(setLanguages).catch(() => setLanguages([])) }, [])
 
@@ -31,6 +35,11 @@ export default function CheckIn({ health, onStarted }) {
         patient_name: name.trim() || null,
         language,
         report_language: reportLanguage,
+        sex,
+        age: age.trim() || null,
+        height: height.trim() || null,
+        weight: weight.trim() || null,
+        clinic_token: clinicToken,
       })
       onStarted(created)
     } catch (failure) {
@@ -47,7 +56,7 @@ export default function CheckIn({ health, onStarted }) {
         <div>
           <h1>Let’s get you ready for your appointment</h1>
           <p className="lede">
-            A few questions before you see {CLINIC.doctor}, in your own language and your
+            A few questions before you see your clinician at {clinic.name}, in your own language and your
             own words. It takes about five minutes, and your answers go straight to your
             doctor as a one-page summary.
           </p>
@@ -63,6 +72,55 @@ export default function CheckIn({ health, onStarted }) {
                 autoComplete="name"
               />
               <div className="hint">Optional — leave it blank if you would rather not say.</div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="sex">Sex</label>
+              <select
+                id="sex"
+                value={sex}
+                onChange={(e) => setSex(e.target.value)}
+              >
+                <option value="Male">Male</option>
+                <option value="Female">Female</option>
+                <option value="Other">Other</option>
+                <option value="Declined">Prefer not to say</option>
+              </select>
+            </div>
+
+            <div className="form-grid-3">
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="age">Age</label>
+                <input
+                  id="age"
+                  type="text"
+                  value={age}
+                  onChange={(e) => setAge(e.target.value)}
+                  placeholder="e.g. 29"
+                />
+              </div>
+
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="height">Height</label>
+                <input
+                  id="height"
+                  type="text"
+                  value={height}
+                  onChange={(e) => setHeight(e.target.value)}
+                  placeholder="e.g. 175 cm"
+                />
+              </div>
+
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="weight">Weight</label>
+                <input
+                  id="weight"
+                  type="text"
+                  value={weight}
+                  onChange={(e) => setWeight(e.target.value)}
+                  placeholder="e.g. 70 kg"
+                />
+              </div>
             </div>
 
             <div className="field">
@@ -134,11 +192,9 @@ export default function CheckIn({ health, onStarted }) {
 
         <aside style={{ display: 'grid', gap: 18 }}>
           <div className="card appointment-card">
-            <h3>Today’s appointment</h3>
-            <div className="appointment-row"><span>Clinician</span><span>{CLINIC.doctor}</span></div>
-            <div className="appointment-row"><span>Department</span><span>{CLINIC.department}</span></div>
+            <h3>Your clinic</h3>
+            <div className="appointment-row"><span>Practice</span><span>{clinic.name}</span></div>
             <div className="appointment-row"><span>Time</span><span>{nextSlot()}</span></div>
-            <div className="appointment-row"><span>Where</span><span>{CLINIC.room}</span></div>
           </div>
 
           <div className="card appointment-card">
