@@ -29,10 +29,72 @@ class ExtractedRedFlag(BaseModel):
     severity: RedFlagSeverity
 
 
+class HOPISimplified(BaseModel):
+    onset: str | None = None
+    duration: str | None = None
+    progression: str | None = None
+    site: str | None = None
+    character: str | None = None
+    severity: str | None = None
+    frequency: str | None = None
+    aggravating_factors: str | None = None
+    relieving_factors: str | None = None
+    associated_symptoms: str | None = None
+    relevant_details: str | None = None
+
+class PastHistorySimplified(BaseModel):
+    similar_illness_in_past: str | None = None
+    previous_hospitalizations: str | None = None
+    previous_surgeries: str | None = None
+    other_relevant_past_illnesses: str | None = None
+
+class TreatmentHistorySimplified(BaseModel):
+    recent_treatments: str | None = None
+    drug_allergies: str | None = None
+    other_known_allergies: str | None = None
+
+class ChronicDiseasesSimplified(BaseModel):
+    hypertension: str | None = None
+    cardiovascular_disease: str | None = None
+    diabetes: str | None = None
+    other: str | None = None
+
+class FamilyHistorySimplified(BaseModel):
+    similar_illness: str | None = None
+    chronic_diseases: ChronicDiseasesSimplified = Field(default_factory=ChronicDiseasesSimplified)
+    other_relevant_history: str | None = None
+
+class OccupationalHistorySimplified(BaseModel):
+    current_occupation: str | None = None
+    relevant_exposures: str | None = None
+
+class HabitsSimplified(BaseModel):
+    status: str | None = None
+    amount: str | None = None
+    frequency: str | None = None
+
+class PersonalHistorySimplified(BaseModel):
+    smoking: HabitsSimplified = Field(default_factory=HabitsSimplified)
+    alcohol: HabitsSimplified = Field(default_factory=HabitsSimplified)
+
+class SocialHistorySimplified(BaseModel):
+    travel_history: str | None = None
+    relevant_environmental_exposures: str | None = None
+
+class HistoryStateSimplified(BaseModel):
+    hopi: HOPISimplified = Field(default_factory=HOPISimplified)
+    past_history: PastHistorySimplified = Field(default_factory=PastHistorySimplified)
+    treatment_history: TreatmentHistorySimplified = Field(default_factory=TreatmentHistorySimplified)
+    family_history: FamilyHistorySimplified = Field(default_factory=FamilyHistorySimplified)
+    occupational_history: OccupationalHistorySimplified = Field(default_factory=OccupationalHistorySimplified)
+    personal_history: PersonalHistorySimplified = Field(default_factory=PersonalHistorySimplified)
+    social_history: SocialHistorySimplified = Field(default_factory=SocialHistorySimplified)
+
+
 class PeriodicExtractionResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    extracted_fields: dict[str, Any]
+    extracted_fields: HistoryStateSimplified
     red_flags: list[ExtractedRedFlag] = Field(default_factory=list, max_length=20)
     additional_topics: list[str] = Field(default_factory=list, max_length=10)
     branch_exhausted: bool
@@ -129,6 +191,22 @@ def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def inflate_simplified_fields(data: Any) -> Any:
+    if isinstance(data, dict):
+        inflated = {}
+        for k, v in data.items():
+            if v is None:
+                continue
+            if isinstance(v, (dict, list)):
+                inflated[k] = inflate_simplified_fields(v)
+            else:
+                inflated[k] = {"value": v, "status": "PATIENT_REPORTED"}
+        return inflated
+    if isinstance(data, list):
+        return [inflate_simplified_fields(item) for item in data]
+    return data
+
+
 def merge_history_state(current: HistoryState, extracted_fields: dict[str, Any]) -> HistoryState:
     """Merge a partial extraction and validate the complete HistoryState."""
     return HistoryState.model_validate(_deep_merge(current.model_dump(), extracted_fields))
@@ -163,7 +241,8 @@ def analyze_answer_batch(
     extraction = PeriodicExtractionService(client=client).extract(
         qa_pairs, current_history, interview_state, context
     )
-    history = merge_history_state(current_history, extraction.extracted_fields)
+    inflated_fields = inflate_simplified_fields(extraction.extracted_fields.model_dump())
+    history = merge_history_state(current_history, inflated_fields)
 
     encounter.history_snapshot = history.model_dump(mode="json")
     HistoryRepository(db).save(encounter, encounter.history_snapshot)

@@ -38,7 +38,7 @@ class FakeModels:
 def test_periodic_extraction_strict_json():
     payload = {
         "extracted_fields": {
-            "hopi": {"severity": {"value": "8/10", "status": "PATIENT_REPORTED"}}
+            "hopi": {"severity": "8/10"}
         },
         "red_flags": [{"description": "Patient reported a brief fainting episode", "severity": "URGENT"}],
         "additional_topics": [],
@@ -47,7 +47,7 @@ def test_periodic_extraction_strict_json():
     service = PeriodicExtractionService(SimpleNamespace(models=FakeModels(payload)))
     result = service.extract(QA, HistoryState(), {"question_plan_index": 3})
 
-    assert result.extracted_fields["hopi"]["severity"]["value"] == "8/10"
+    assert result.extracted_fields.hopi.severity == "8/10"
     assert result.red_flags[0].severity == RedFlagSeverity.URGENT
 
     with pytest.raises(ValidationError):
@@ -70,7 +70,7 @@ class FakeDB:
 def test_red_flag_and_urgent_persistence(monkeypatch):
     extraction = PeriodicExtractionResult.model_validate({
         "extracted_fields": {
-            "hopi": {"severity": {"value": "8/10", "status": "PATIENT_REPORTED"}}
+            "hopi": {"severity": "8/10"}
         },
         "red_flags": [{"description": "Patient reported fainting", "severity": "URGENT"}],
         "additional_topics": [],
