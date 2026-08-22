@@ -1,5 +1,5 @@
 
-alembic/
+
 # Patient conversations and reports — health information, never commit these.
 sessions/
 
@@ -15,7 +15,7 @@ node_modules/
 
 web/node_modules/
 web/dist/
-alembic.ini
 History taking format table 1 (1).png
 architecture.md
-
+API.md
+#To continue this session, run codex resume 01a02503-0aa1-77c2-a2ad-8c2ee09c6c56
