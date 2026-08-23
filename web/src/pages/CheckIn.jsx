@@ -23,6 +23,7 @@ export default function CheckIn({ health, clinic, clinicToken, onStarted }) {
   const [age, setAge] = useState('')
   const [height, setHeight] = useState('')
   const [weight, setWeight] = useState('')
+  const [mode, setMode] = useState('text')   // 'text' | 'voice'
 
   useEffect(() => { getLanguages().then(setLanguages).catch(() => setLanguages([])) }, [])
 
@@ -41,7 +42,7 @@ export default function CheckIn({ health, clinic, clinicToken, onStarted }) {
         weight: weight.trim() || null,
         clinic_token: clinicToken,
       })
-      onStarted(created)
+      onStarted({ ...created, voice: mode === 'voice' })
     } catch (failure) {
       setError(failure.message)
       setBusy(false)
@@ -183,6 +184,36 @@ export default function CheckIn({ health, clinic, clinicToken, onStarted }) {
               </div>
             )}
             {error && <div className="notice bad" style={{ marginTop: 16 }}>{error}</div>}
+
+            {health?.voice_enabled && (
+              <div className="field" style={{ marginTop: 16 }}>
+                <label>How would you like to answer?</label>
+                <div className="mode-grid">
+                  <button
+                    type="button"
+                    id="mode-text"
+                    className={`mode-btn ${mode === 'text' ? 'on' : ''}`}
+                    onClick={() => setMode('text')}
+                    aria-pressed={mode === 'text'}
+                  >
+                    <span className="mode-icon">💬</span>
+                    <span className="mode-label">Type</span>
+                    <span className="mode-sub">Use the keyboard</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="mode-voice"
+                    className={`mode-btn ${mode === 'voice' ? 'on' : ''}`}
+                    onClick={() => setMode('voice')}
+                    aria-pressed={mode === 'voice'}
+                  >
+                    <span className="mode-icon">🎙️</span>
+                    <span className="mode-label">Speak</span>
+                    <span className="mode-sub">Use your microphone</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <button className="btn" style={{ marginTop: 20, width: '100%' }} disabled={!consented || busy}>
               {busy ? <><span className="spinner" /> Starting…</> : 'Start check-in'}

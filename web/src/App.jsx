@@ -3,6 +3,7 @@ import { useHashRoute } from './useHashRoute.js'
 import { getClinicFromQr, getCurrentClinic, getHealth, logoutClinic } from './api.js'
 import CheckIn from './pages/CheckIn.jsx'
 import Consult from './pages/Consult.jsx'
+import VoiceConsult from './pages/VoiceConsult.jsx'
 import Doctor from './pages/Doctor.jsx'
 import Login from './pages/Login.jsx'
 
@@ -52,7 +53,11 @@ export default function App() {
     else if (!auth) screen = <Login onLoggedIn={setAuth} />
     else screen = <Doctor auth={auth} onUnauthorized={() => setAuth(null)} selectedId={route[1] || null} onSelect={(id) => go(id ? `/doctor/${id}` : '/doctor')} />
   } else if (session) {
-    screen = <Consult session={session} onLeave={() => { setSession(null); go(`/c/${clinicToken}`) }} />
+    const leaveUrl = `/c/${clinicToken}`
+    const onLeave = () => { setSession(null); go(leaveUrl) }
+    screen = session.voice
+      ? <VoiceConsult session={session} onLeave={onLeave} />
+      : <Consult session={session} onLeave={onLeave} />
   } else if (clinicToken && clinic) {
     screen = <CheckIn health={health} clinic={clinic} clinicToken={clinicToken} onStarted={setSession} />
   } else {

@@ -24,6 +24,7 @@ routes. A multi-process deployment still needs shared live-session state.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import threading
@@ -38,7 +39,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import analysis, attachments as attachments_mod, report as report_mod, storage
-from .config import DEFAULT_REPORT_LANGUAGE, SESSIONS_DIR
+from .config import DEFAULT_REPORT_LANGUAGE, SESSIONS_DIR, VOICE_ENABLED
 from .interview import Interview
 from .languages import DEFAULT_LANGUAGE, LANGUAGES, Language, detect, resolve
 from .db.routes.patient import router as patient_router
@@ -216,6 +217,7 @@ def health() -> dict:
         ),
         "analysis_available": analysis.AVAILABLE,
         "clinic_auth_configured": len(os.environ.get("AUTH_SECRET_KEY", "")) >= 32,
+        "voice_enabled": VOICE_ENABLED and bool(os.environ.get("ELEVENLABS_API_KEY")) and bool(os.environ.get("DEEPGRAM_API_KEY")),
     }
 
 
@@ -436,6 +438,67 @@ def detect_language(session_id: str, body: Message, request: Request) -> dict:
     session.interview.language = language
     return {"code": language.code, "native_name": language.native_name,
             "english_name": language.english_name}
+
+
+# --- voice (TTS + STT) -------------------------------------------------------
+
+class SynthesizeRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    language: str = "en"
+
+
+@api.post("/sessions/{session_id}/synthesize")
+async def synthesize(session_id: str, body: SynthesizeRequest, request: Request) -> StreamingResponse:
+    """Convert the bot's text reply to MP3 audio using ElevenLabs TTS.
+
+    The frontend calls this after the SSE stream closes, passing the fully
+    assembled bot reply. Returns a streaming audio/mpeg response so the
+    browser can begin playing before the entire file is ready.
+    """
+    _authorize_patient(request, session_id)
+    # Confirm the session exists (raises 404 otherwise)
+    live(session_id)
+
+    from .services import voice
+
+    try:
+        audio_stream = voice.synthesize_stream(body.text, body.language)
+        return StreamingResponse(audio_stream, media_type="audio/mpeg")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"TTS failed: {exc}") from exc
+
+
+@api.post("/sessions/{session_id}/transcribe")
+async def transcribe(
+    session_id: str,
+    request: Request,
+    audio: UploadFile = File(...),
+) -> dict:
+    """Transcribe a patient's audio recording to text using Deepgram STT.
+
+    Accepts any audio format the browser's MediaRecorder produces (WebM/Opus
+    is the default on Chrome/Firefox). Returns ``{"text": "..."}`` which the
+    frontend then forwards to the normal /messages endpoint unchanged.
+    """
+    _authorize_patient(request, session_id)
+    session = live(session_id)
+    language_code = session.interview.language.code
+
+    from .services import voice
+
+    data = await audio.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty audio file.")
+    try:
+        text = voice.transcribe_audio(data, language_code)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"STT failed: {exc}") from exc
+
+    return {"text": text}
 
 
 # --- attachments -------------------------------------------------------------

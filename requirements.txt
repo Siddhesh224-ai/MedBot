@@ -10,9 +10,11 @@ charset-normalizer==3.5.1
 click==8.4.2
 cryptography==50.0.0
 distro==1.9.0
+deepgram-sdk==4.3.0
 dnspython==2.8.0
 email-validator==2.3.0
 docstring_parser==0.18.0
+elevenlabs==2.9.0
 fastapi==0.141.1
 flatbuffers==25.12.19
 google-auth==2.56.3

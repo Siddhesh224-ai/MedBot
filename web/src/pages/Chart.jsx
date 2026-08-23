@@ -36,7 +36,28 @@ export default function Chart({ id, data }) {
   return (
     <div className="handoff">
       <header className="handoff-head">
-        <div className="handoff-kicker"><span className="chip done">Patient handoff</span><span>{data.status.replaceAll('_', ' ').toLowerCase()}</span></div>
+        <div className="handoff-kicker">
+          <div>
+            <span className="chip done">Patient handoff</span>
+            <span style={{ marginLeft: '8px' }}>{data.status.replaceAll('_', ' ').toLowerCase()}</span>
+          </div>
+          <button 
+            type="button" 
+            className="btn ghost small print-btn"
+            onClick={() => window.open(`/api/doctor/encounters/${id}/print`, '_blank')}
+            style={{ 
+              display: 'flex', 
+              alignItems: 'center', 
+              gap: '6px',
+              textTransform: 'none',
+              fontSize: '12px',
+              padding: '4px 8px',
+              marginTop: '-4px'
+            }}
+          >
+            🖨️ Print Report
+          </button>
+        </div>
         <h1>{brief.chief_complaint || data.chief_complaint || 'Chief complaint not recorded'}</h1>
         <div className="patient-line"><strong>{patient.name || 'Unnamed patient'}</strong><span>{[patient.age, patient.sex].filter(Boolean).join(' · ') || 'Age/sex not recorded'}</span><span>{data.language?.toUpperCase()}</span><span>{attachments.length} attachment{attachments.length === 1 ? '' : 's'}</span></div>
       </header>

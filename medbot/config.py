@@ -60,3 +60,17 @@ SESSIONS_DIR = Path(os.environ.get("MEDBOT_SESSIONS_DIR", PROJECT_ROOT / "sessio
 
 # Language the doctor's report is written in, unless overridden on the CLI.
 DEFAULT_REPORT_LANGUAGE = "en"
+
+# --- Voice (TTS + STT) -------------------------------------------------------
+# Set VOICE_ENABLED=false to hide the voice toggle entirely in the UI.
+VOICE_ENABLED = os.environ.get("VOICE_ENABLED", "true").lower() not in ("0", "false", "")
+
+# ElevenLabs TTS
+# Model: eleven_multilingual_v2 handles all 18 languages in the registry.
+# Voice ID: override with your own cloned/purchased voice.
+ELEVENLABS_MODEL_ID = os.environ.get("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2")
+ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
+
+# Deepgram STT
+# nova-3 is Deepgram's most accurate multilingual model (2024+).
+DEEPGRAM_MODEL = os.environ.get("DEEPGRAM_MODEL", "nova-3")

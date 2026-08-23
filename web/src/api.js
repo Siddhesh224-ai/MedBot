@@ -127,3 +127,50 @@ export async function streamTurn(path, { body, on, signal } = {}) {
     }
   }
 }
+
+/**
+ * POST audio Blob to the STT endpoint and return the transcript string.
+ * The audio is whatever the browser's MediaRecorder produces (WebM/Opus).
+ */
+export async function transcribeAudio(sessionId, audioBlob) {
+  const csrf = document.cookie.split('; ').find((row) => row.startsWith('medbot_csrf='))?.split('=')[1]
+  const form = new FormData()
+  form.append('audio', audioBlob, 'recording.webm')
+  const headers = {}
+  if (csrf) headers['X-CSRF-Token'] = decodeURIComponent(csrf)
+  const response = await fetch(`/api/sessions/${sessionId}/transcribe`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: form,
+  })
+  if (!response.ok) {
+    let detail = `Transcription failed (${response.status})`
+    try { const b = await response.json(); if (b.detail) detail = b.detail } catch { /* ignore */ }
+    throw new Error(detail)
+  }
+  const { text } = await response.json()
+  return text || ''
+}
+
+/**
+ * POST text to the TTS endpoint and return an ArrayBuffer of MP3 audio.
+ * Hand the result directly to the Web Audio API for playback.
+ */
+export async function synthesizeText(sessionId, text, language = 'en') {
+  const csrf = document.cookie.split('; ').find((row) => row.startsWith('medbot_csrf='))?.split('=')[1]
+  const headers = { 'Content-Type': 'application/json' }
+  if (csrf) headers['X-CSRF-Token'] = decodeURIComponent(csrf)
+  const response = await fetch(`/api/sessions/${sessionId}/synthesize`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({ text, language }),
+  })
+  if (!response.ok) {
+    let detail = `Speech synthesis failed (${response.status})`
+    try { const b = await response.json(); if (b.detail) detail = b.detail } catch { /* ignore */ }
+    throw new Error(detail)
+  }
+  return response.arrayBuffer()
+}

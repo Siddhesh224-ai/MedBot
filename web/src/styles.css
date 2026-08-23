@@ -548,3 +548,127 @@ a { color: var(--navy-2); }
   .source-note { display: none; }
   .doctor-toolbar div span { display: none; }
 }
+
+/* ============================================================
+   VOICE MODE — mode selector, mic button, voice composer
+   ============================================================ */
+
+/* --- Mode selector on CheckIn -------------------------------------------- */
+.mode-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 18px 12px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  cursor: pointer;
+  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
+  font-family: var(--sans);
+  color: var(--ink-2);
+}
+
+.mode-btn:hover {
+  border-color: var(--teal);
+  background: var(--teal-wash);
+}
+
+.mode-btn.on {
+  border-color: var(--teal);
+  background: var(--teal-wash);
+  color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(14, 124, 134, 0.15);
+}
+
+.mode-icon { font-size: 28px; line-height: 1; }
+.mode-label { font-size: 15px; font-weight: 600; }
+.mode-sub   { font-size: 12px; color: var(--ink-3); }
+
+/* --- Voice chip in thread header ----------------------------------------- */
+.chip.voice-chip {
+  background: var(--teal-wash);
+  color: var(--teal);
+  border-color: var(--teal);
+}
+
+/* --- Voice composer area -------------------------------------------------- */
+.voice-composer {
+  border-top: 1px solid var(--line);
+  padding: 24px 20px 20px;
+  background: var(--paper);
+}
+
+.voice-composer-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.voice-status {
+  font-size: 14px;
+  color: var(--ink-3);
+  letter-spacing: 0.01em;
+  min-height: 20px;
+  text-align: center;
+}
+
+/* --- Mic button ----------------------------------------------------------- */
+.mic-btn {
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  border: none;
+  background: var(--teal);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(14, 124, 134, 0.35);
+  transition: background 0.18s, transform 0.12s, box-shadow 0.18s;
+  position: relative;
+}
+
+.mic-btn:hover:not(:disabled) {
+  background: var(--navy-2);
+  transform: scale(1.06);
+}
+
+.mic-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Pulsing ring when recording */
+.mic-btn.recording {
+  background: var(--red);
+  box-shadow: 0 4px 16px rgba(179, 38, 30, 0.40);
+  animation: mic-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(179, 38, 30, 0.5), 0 4px 16px rgba(179, 38, 30, 0.4); }
+  50%       { box-shadow: 0 0 0 18px rgba(179, 38, 30, 0),  0 4px 16px rgba(179, 38, 30, 0.4); }
+}
+
+/* Wave animation when TTS is playing */
+.mic-btn.playing {
+  background: var(--navy);
+  box-shadow: 0 4px 16px rgba(11, 58, 91, 0.40);
+  animation: mic-wave 1.2s ease-in-out infinite;
+}
+
+@keyframes mic-wave {
+  0%, 100% { transform: scale(1); }
+  50%       { transform: scale(1.08); }
+}
